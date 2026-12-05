@@ -1,0 +1,17 @@
+{
+  "appId": "com.klf.weavers",
+  "appName": "KLF Weavers Inward",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

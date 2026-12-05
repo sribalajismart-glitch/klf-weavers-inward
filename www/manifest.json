@@ -1,0 +1,17 @@
+{
+  "name": "KLF Weavers Inward",
+  "short_name": "Weavers Inward",
+  "description": "Weavers fabric inward entry, DC slip scan, slips and pending-weaving alerts - Kanka Lakshmi Fabrics & Shri Kanaka Durga Fabrics",
+  "id": "/app/",
+  "start_url": "/app/",
+  "scope": "/app/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">KLF Weavers Inward</string>
+    <string name="title_activity_main">KLF Weavers Inward</string>
+    <string name="package_name">com.klf.weavers</string>
+    <string name="custom_url_scheme">com.klf.weavers</string>
+</resources>
