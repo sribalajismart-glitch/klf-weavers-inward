@@ -399,10 +399,10 @@
     rd.onload = (ev) => {
       const img = new Image();
       img.onload = () => {
-        const MAX = 1400; let w = img.width, h = img.height;
+        const MAX = 1280; let w = img.width, h = img.height;
         if (w > MAX || h > MAX) { if (w >= h) { h = Math.round(h * MAX / w); w = MAX; } else { w = Math.round(w * MAX / h); h = MAX; } }
         const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
-        scanImg = c.toDataURL('image/jpeg', 0.85);
+        scanImg = c.toDataURL('image/jpeg', 0.8);
         $('scanPreview').src = scanImg; $('scanPreview').classList.remove('hidden'); $('scanBtn').classList.remove('hidden');
       };
       img.src = ev.target.result;
