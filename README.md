@@ -13,6 +13,12 @@ The phone app for weavers fabric inward at Kanka Lakshmi Fabrics (KLF) and Shri 
 - **Every save goes into the Google Running Sheet by itself.** Col K RECEIVED is added to and never overwritten.
 - **Today:** the slips entered today. You can share one on Telegram or WhatsApp, or open the printed slip.
 - **Unsaved entries are kept** if the Wi-Fi drops.
+- **Yarn tab (v1.2): weaver orders and weft yarn.** These are the same screens and rules as the desktop:
+  - Make or edit a weaver order. It waits for the owner's approval.
+  - The owner approves the order and the wages.
+  - After approval: share the order form PDF, deliver or return weft yarn, and ask for extra yarn (the owner approves it).
+  - Each yarn slip prints as an 80mm slip through the Android print dialog, so the RP3230ABW needs its Android print service installed.
+  - Each login sees only its own tabs: inward staff see the inward tabs, and Weaver order staff see only the Yarn tab.
 
 ## Get the APK
 Every push to `main` builds the APK in the **Actions** tab. Open the latest "Build Android APK" run and download **KLF-Weavers-Inward-apk**. The download is a zip that contains `app-debug.apk`. Copy the APK to the phone and open it. Allow "Install unknown apps" if Android asks.

@@ -6,10 +6,11 @@
  *   GET  /api/inward/ledger         slips
  *   POST /api/agent/scan-image, /api/agent/reply   AI DC slip reader
  *   GET  /api/alerts, /api/status, /api/sheet/sync-from-google
+ *   /api/wo/*, /api/yarn/*      weaver orders + weft yarn delivery (v1.2)
  */
 (function () {
   'use strict';
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const colourOf = (d) => { const m = String(d || '').match(/\bCOL(?:OU?R)?\s*[:.\-]?\s*([^/|]+?)\s*$/i); const c = m ? m[1].replace(/^[:.\-\s]+/, '').replace(/\s+/g, ' ').trim() : ''; return /[a-z0-9]/i.test(c) ? c.slice(0, 28) : ''; };
   const $ = (id) => document.getElementById(id);
   const MAX_PIECES = 40;
@@ -125,14 +126,15 @@
     $('sServer').value = settings.server;
     $('verLine').textContent = `KLF Weavers Inward v${VERSION}` + (isNative ? ' (Android)' : '');
     if (user.must_change) { pinDialog(true); return; }
-    const inward = user.role === 'admin' || (user.perms || []).includes('inward');
-    document.querySelector('.tabbar').classList.toggle('hidden', !inward);
-    if (!inward) {
-      $('noAccessText').textContent = (user.perms || []).includes('wo')
-        ? 'Your login is for Weaver orders & yarn only. Use it on the office computer for now; those screens come to the phone app in the next update.'
-        : 'Your login has no screens yet. Ask the admin to give you access.';
-      show('noaccess'); return;
-    }
+    const perms = user.role === 'admin' ? ['inward', 'wo'] : (user.perms || []);
+    const inward = perms.includes('inward'), wo = perms.includes('wo');
+    const bar = document.querySelector('.tabbar');
+    bar.querySelectorAll('[data-p]').forEach((b) => b.classList.toggle('hidden', !perms.includes(b.dataset.p)));
+    const tabs = bar.querySelectorAll('button:not(.hidden)').length;
+    bar.style.gridTemplateColumns = `repeat(${tabs || 1}, 1fr)`; bar.classList.toggle('hidden', !tabs);
+    if (!inward && !wo) { $('noAccessText').textContent = 'Your login has no screens yet. Ask the admin to give you access.'; show('noaccess'); return; }
+    if (!inward) { await loadOrders(); show('wo'); return; }
+    if (wo) loadWO();
     $('inDate').value = today();
     await loadOrders();
     restoreDraft();
@@ -142,15 +144,16 @@
   // ---------- navigation ----------
   function show(v) {
     document.querySelectorAll('.view').forEach((x) => x.classList.toggle('active', x.id === 'view-' + v));
-    document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+    document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.v === v.replace(/detail$|form$/, '')));
     window.scrollTo(0, 0);
+    if (v === 'wo') loadWO();
     if (v === 'slips') loadSlips();
     if (v === 'alerts') loadAlerts();
     if (v === 'settings') loadStatus();
   }
   document.querySelectorAll('.tabbar button').forEach((b) => b.addEventListener('click', () => show(b.dataset.v)));
   $('settingsBtn').onclick = () => show('settings');
-  $('refreshBtn').onclick = async () => { await loadOrders(); refreshAlerts(); toast('Updated'); };
+  $('refreshBtn').onclick = async () => { await loadOrders(); refreshAlerts(); if (me && me.perms && (me.role === 'admin' || me.perms.includes('wo'))) loadWO(); toast('Updated'); };
 
   // ---------- orders ----------
   let orders = [], current = null, orderFilter = 'open';
@@ -484,6 +487,224 @@
   };
   $('pinBtn').onclick = () => pinDialog(false);
   $('logoutBtn').onclick = async () => { try { await api('/api/logout', {}); } catch (e) { /* ignore */ } token = ''; save('wi.token', ''); showLogin(); };
+
+  // ---------- weaver orders + weft yarn (v1.2, same rules as the desktop: server checks everything) ----------
+  const Native = isNative && Cap.Plugins && Cap.Plugins.KlfNative;
+  const isAdmin = () => me && me.role === 'admin';
+  const dmy = (s) => s ? String(s).slice(8, 10) + '-' + String(s).slice(5, 7) + '-' + String(s).slice(0, 4) : '';
+  async function apiText(path) {
+    const r = await fetch(base() + path, { headers: token ? { 'X-Auth-Token': token } : {} });
+    const t = await r.text();
+    if (!r.ok) { let m = ''; try { m = JSON.parse(t).error; } catch (e) { /* not json */ } throw new Error(m || 'Server error ' + r.status); }
+    return t;
+  }
+  // 80mm slip: phone -> Android print (RP3230ABW print service); browser -> slip window that prints itself
+  async function printSlip(id, win) {
+    try {
+      const html = await apiText('/api/yarn/slip?id=' + id);
+      if (Native) await Native.printHtml({ html, job: 'Yarn slip ' + id });
+      else if (win) { win.document.write(html); win.document.close(); }
+    } catch (e) { if (win) win.close(); toast('Slip not printed: ' + e.message, 'bad'); }
+  }
+  async function orderPdf(o) {
+    const path = '/api/wo/pdf?download=1&id=' + o.id;
+    if (!Native) return window.open(base() + path, '_blank');
+    toast('Getting PDF...');
+    try { await Native.sharePdf({ url: base() + path, token, name: `Weaving_Order_${String(o.wo_no).replace(/[^A-Za-z0-9_-]+/g, '_')}_v${o.version}.pdf` }); }
+    catch (e) { toast('PDF: ' + (e.message || e), 'bad'); }
+  }
+
+  let woList = [], woF = 'approved', woLoaded = false;
+  const woState = (o) => o.closed ? 'closed' : o.status;
+  const woBadge = (o) => o.closed ? '<span class="badge">Closed (settled)</span>' : o.status === 'approved' ? '<span class="badge green">Approved</span>' : '<span class="badge amber">Waiting approval</span>';
+  function setWoF(f) { woF = f; $('woF').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c.dataset.f === f)); }
+  async function loadWO() {
+    try {
+      const d = await api('/api/wo/list');
+      if (!d.orders) throw new Error(d.error || 'Weaver orders not loaded');
+      if (!woLoaded && isAdmin() && d.pending.orders) setWoF('pending');
+      woLoaded = true; woList = d.orders;
+      const n = isAdmin() ? d.pending.orders + d.pending.extras : 0;
+      $('woDot').classList.toggle('hidden', !n);
+      renderWO();
+    } catch (e) { toast(e.message, 'bad'); }
+  }
+  function renderWO() {
+    const q = $('woQ').value.toLowerCase().trim();
+    const list = woList.filter((o) => (woF === 'all' || woState(o) === woF) && (!q || q.split(/\s+/).every((w) => [o.weaver, o.wo_no, o.po_no, o.buyer, o.design, o.firm].join(' ').toLowerCase().includes(w))));
+    $('woList').innerHTML = list.length ? list.map((o) => `<div class="order" data-wo="${o.id}">
+      <div class="top"><div><div class="buyer">${esc(o.weaver)}</div><div class="meta">WO <b>${esc(o.wo_no)}</b> v${o.version} · ${esc(o.buyer)} · PO ${esc(o.po_no || '-')}</div></div>${woBadge(o)}</div>
+      <div class="q">${esc(o.design)}${o.pending_extras ? ' · <b style="color:var(--red)">' + o.pending_extras + ' extra yarn request</b>' : ''}</div>
+      <div class="bar"><i style="width:${o.yarn_allowed ? Math.min(100, o.yarn_delivered / o.yarn_allowed * 100) : 0}%"></i></div>
+      <div class="nums"><span>Weft given <b>${fmt(o.yarn_delivered, 1)}</b></span><span>Allowed <b>${fmt(o.yarn_allowed, 1)} kg</b></span></div></div>`).join('')
+      : '<div class="empty">Nothing here.</div>';
+  }
+  $('woF').addEventListener('click', (e) => { const b = e.target.closest('.chip'); if (b) { setWoF(b.dataset.f); renderWO(); } });
+  $('woQ').addEventListener('input', renderWO);
+  $('woList').addEventListener('click', (e) => { const c = e.target.closest('[data-wo]'); if (c) openWO(+c.dataset.wo); });
+  $('woNew').onclick = () => woForm(null);
+
+  // ---- detail
+  async function openWO(id) {
+    let o; try { o = await api('/api/wo/get?id=' + id); if (!o.id) throw new Error(o.error || 'Not found'); } catch (e) { return toast(e.message, 'bad'); }
+    const ok = o.status === 'approved', canDeliver = ok && !o.closed;
+    $('woDetail').innerHTML = `<button class="back" id="wdBack">‹ Weaver orders</button>
+      <div class="card"><div class="row-between"><h3 style="margin:0">${esc(o.weaver)}</h3>${woBadge(o)}</div>
+        <div class="meta muted small" style="margin-top:4px">WO <b>${esc(o.wo_no)}</b> v${o.version} · <span class="badge ${o.firm === 'SKDF' ? 'purple' : 'blue'}">${esc(o.firm)}</span> · ${esc(o.buyer)} · PO ${esc(o.po_no || '-')}${o.delivery_date ? ' · <b>Delivery ' + esc(dmy(o.delivery_date)) + '</b>' : ''}</div>
+        <div class="small" style="margin-top:6px">${esc(o.design)}</div>
+        ${!ok ? `<div class="warn">Waiting for the owner's approval (drafted by ${esc(o.updated_by.split(' (')[0])} ${esc(o.updated_at.slice(0, 16))}). Order PDF and yarn delivery are locked until then.</div>${isAdmin() ? '<button class="btn blue full" id="wdApprove">Approve order &amp; wages</button>' : ''}` : ''}
+        ${o.closed ? '<div class="warn">Order settled, so it is closed: no more yarn can go out. Returns are still accepted.</div>' : ''}
+        <div class="stats"><div class="stat"><small>Total warp</small><b>${fmt(o.total_warp, 0)} m</b></div><div class="stat"><small>Fabric (crimp ${o.crimp_pct}%)</small><b>${fmt(o.fabric_meters, 0)} m</b></div>
+          <div class="stat"><small>Wages</small><b>${o.wages}p<span class="muted small"> /pick</span></b></div><div class="stat"><small>Beams</small><b style="font-size:14px">${o.beams.map((b) => fmt(b, 0)).join(' + ')}</b></div></div>
+        <p class="muted small">Warp ${esc(o.warp_count)} · Weft ${esc(o.weft_count)} · ${esc(o.weave)} · Reed ${o.reed} · Pick ${o.pick} · On-loom ${o.onloom_width}" · Weaving width ${o.weaving_width}"${o.remarks ? ' · ' + esc(o.remarks) : ''}</p>
+        <div class="btn2">${ok ? '<button class="btn secondary" id="wdPdf">Order PDF</button>' : ''}${!o.closed ? '<button class="btn secondary" id="wdEdit">Edit</button>' : ''}<button class="btn secondary" id="wdLedger">Yarn ledger</button></div></div>
+      <h2 class="sec">Weft yarn (kg)</h2>
+      <div class="list">${o.yarn.map((y, i) => `<div class="order"><div class="top"><div><div class="buyer">${esc(y.shade || y.color)}</div><div class="meta">${esc(y.count || '-')} · ${y.gpm} g/m</div></div>
+          <div><div class="m" style="color:${y.balance <= 0 ? 'var(--red)' : 'var(--green)'}">${fmt(y.balance, 3)}</div><div class="meta" style="text-align:right">balance kg</div></div></div>
+        <div class="bar"><i style="width:${y.allowed ? Math.min(100, (y.delivered - y.returned) / y.allowed * 100) : 0}%"></i></div>
+        <div class="nums"><span>Allowed <b>${fmt(y.allowed, 3)}</b></span><span>Given <b>${fmt(y.delivered, 3)}</b></span><span>Back <b>${fmt(y.returned, 3)}</b></span></div>
+        ${y.extra ? `<div class="meta">Planned ${fmt(y.planned, 3)} + extra ${fmt(y.extra, 3)}</div>` : ''}
+        <div class="btn3">${canDeliver ? `<button class="btn blue sm" data-dl="${i}">Deliver</button>` : ''}${y.delivered - y.returned > 0 ? `<button class="btn secondary sm" data-rt="${i}">Return</button>` : ''}${ok && !o.closed ? `<button class="btn secondary sm" data-ex="${i}">Extra</button>` : ''}</div></div>`).join('')}</div>
+      ${o.extras.length ? '<h2 class="sec">Extra yarn requests</h2>' + o.extras.map((x) => `<div class="${x.status === 'pending' ? 'warn' : 'card'}"><b>${fmt(x.kg, 3)} kg ${esc(x.color)}</b> · ${esc(x.reason)}<div class="muted small">by ${esc(x.requested_by.split(' (')[0])} ${esc(x.requested_at.slice(0, 16))}</div>
+        ${x.status === 'pending' ? (isAdmin() ? `<div class="btn2"><button class="btn secondary sm" data-xr="${x.id}">Reject</button><button class="btn blue sm" data-xa="${x.id}">Approve</button></div>` : '<b>Waiting for owner</b>') : `<span class="badge ${x.status === 'approved' ? 'green' : 'red'}">${x.status}</span> <span class="muted small">by ${esc(x.decided_by.split(' (')[0])}</span>`}</div>`).join('') : ''}
+      <h2 class="sec">Yarn slips</h2>
+      <div class="list">${o.moves.length ? o.moves.map((m) => `<div class="slip"><div class="top"><div><b>${esc(m.slip_no)}</b> ${m.kind === 'return' ? '<span class="badge amber">Return</span>' : ''}
+          <div class="meta">${dmy(m.move_date)} · ${esc(m.color)}${m.lot ? ' · lot ' + esc(m.lot) : ''}${m.bags ? ' · ' + esc(m.bags) + ' bags' : ''}</div></div><div class="m">${fmt(m.kg, 3)}</div></div>
+        <div class="btn2"><button class="btn secondary sm" data-slip="${m.id}">Print 80mm slip</button>${isAdmin() ? `<button class="btn secondary sm" data-del="${m.id}" style="color:var(--red)">Delete</button>` : ''}</div></div>`).join('') : '<div class="empty">No yarn given yet.</div>'}</div>
+      <details class="card more"><summary>Approval &amp; change log</summary>${o.log.map((l) => `<div class="logline"><span class="muted">${esc(l.ts)}</span> · <b>${esc(l.who.split(' (')[0])}</b> · ${esc(l.detail)}</div>`).join('') || '<div class="muted small">-</div>'}</details>`;
+    show('wodetail');
+    const P = $('woDetail'), again = () => { openWO(o.id); loadWO(); };
+    const done = (d) => { toast(d.message || d.error, d.status === 'success' ? 'good' : 'bad'); again(); };
+    $('wdBack').onclick = () => show('wo');
+    if ($('wdApprove')) $('wdApprove').onclick = async () => {
+      if (await ask('Approve this order?', `WO <b>${esc(o.wo_no)}</b> for ${esc(o.weaver)}<br>Wages <b>${o.wages} paise / pick</b><br>Warp ${fmt(o.total_warp)} m · weft ${fmt(o.yarn.reduce((a, y) => a + y.planned, 0), 3)} kg`, 'Approve'))
+        done(await api('/api/wo/approve', { id: o.id }).catch((e) => ({ error: e.message })));
+    };
+    if ($('wdPdf')) $('wdPdf').onclick = () => orderPdf(o);
+    if ($('wdEdit')) $('wdEdit').onclick = () => woForm(o);
+    $('wdLedger').onclick = () => yarnLedger(o.weaver);
+    P.querySelectorAll('[data-dl]').forEach((b) => b.onclick = () => yarnMove(o, o.yarn[+b.dataset.dl], 'deliver', again));
+    P.querySelectorAll('[data-rt]').forEach((b) => b.onclick = () => yarnMove(o, o.yarn[+b.dataset.rt], 'return', again));
+    P.querySelectorAll('[data-ex]').forEach((b) => b.onclick = () => extraReq(o, o.yarn[+b.dataset.ex], again));
+    P.querySelectorAll('[data-slip]').forEach((b) => b.onclick = () => printSlip(b.dataset.slip, Native ? null : window.open('', '_blank', 'width=420,height=700')));
+    P.querySelectorAll('[data-xa],[data-xr]').forEach((b) => b.onclick = async () => done(await api('/api/yarn/extra-decide', { id: +(b.dataset.xa || b.dataset.xr), approve: !!b.dataset.xa }).catch((e) => ({ error: e.message }))));
+    P.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => dialog('Delete this yarn slip?', '<p class="muted small">The kg go back to the order balance. The reason is saved in the log.</p><label class="lbl">Reason</label><input id="ydWhy"><div id="ydErr" class="warn red hidden"></div>',
+      [{ text: 'Cancel' }, { text: 'Delete', cls: 'blue', keep: true, fn: async () => {
+        const why = $('ydWhy').value.trim(); if (why.length < 3) { $('ydErr').textContent = 'Write the reason'; return $('ydErr').classList.remove('hidden'); }
+        $('dialog').classList.add('hidden'); done(await api('/api/yarn/delete', { id: +b.dataset.del, reason: why }).catch((e) => ({ error: e.message })));
+      } }]));
+  }
+  function yarnMove(o, y, kind, after) {
+    const max = kind === 'deliver' ? y.balance : y.delivered - y.returned;
+    dialog(`${kind === 'deliver' ? 'Deliver' : 'Return'} weft · ${y.shade || y.color}`,
+      `<p class="muted small">${esc(o.weaver)} · WO ${esc(o.wo_no)} · ${kind === 'deliver' ? 'balance' : 'can return up to'} <b>${fmt(max, 3)} kg</b></p>
+       <div class="grid2"><div><label class="lbl">kg *</label><input id="ymKg" inputmode="decimal"></div><div><label class="lbl">Date</label><input id="ymDate" type="date" value="${today()}"></div>
+         <div><label class="lbl">Yarn lot / count</label><input id="ymLot"></div><div><label class="lbl">Bags / cones</label><input id="ymBags"></div></div>
+       <label class="lbl">Remarks</label><input id="ymRem"><div id="ymErr" class="warn red hidden"></div>`,
+      [{ text: 'Cancel' }, { text: 'Save & print slip', cls: 'blue', keep: true, fn: async () => {
+        const win = Native ? null : window.open('', '_blank', 'width=420,height=700');   // opened on the tap so the browser allows it
+        const d = await api('/api/yarn/move', { order_id: o.id, color: y.color, kind, kg: num($('ymKg').value), date: $('ymDate').value, lot: $('ymLot').value, bags: $('ymBags').value, remarks: $('ymRem').value }).catch((e) => ({ error: e.message }));
+        if (d.status !== 'success') { if (win) win.close(); $('ymErr').textContent = d.error; return $('ymErr').classList.remove('hidden'); }
+        $('dialog').classList.add('hidden'); toast(d.message, 'good'); printSlip(d.move_id, win); after();
+      } }]);
+    setTimeout(() => $('ymKg').focus(), 50);
+  }
+  function extraReq(o, y, after) {
+    dialog(`Extra yarn · ${y.shade || y.color}`, `<p class="muted small">The owner approves it; then it is added to the allowed kg. Balance now ${fmt(y.balance, 3)} kg.</p>
+      <div class="grid2"><div><label class="lbl">Extra kg</label><input id="exKg" inputmode="decimal"></div><div><label class="lbl">Reason</label><input id="exWhy" placeholder="weft breakage..."></div></div><div id="exErr" class="warn red hidden"></div>`,
+      [{ text: 'Cancel' }, { text: 'Send request', cls: 'blue', keep: true, fn: async () => {
+        const d = await api('/api/yarn/extra', { order_id: o.id, color: y.color, kg: num($('exKg').value), reason: $('exWhy').value.trim() }).catch((e) => ({ error: e.message }));
+        if (d.status !== 'success') { $('exErr').textContent = d.error; return $('exErr').classList.remove('hidden'); }
+        $('dialog').classList.add('hidden'); toast('Sent to the owner for approval', 'good'); after();
+      } }]);
+  }
+  async function yarnLedger(weaver) {
+    let d; try { d = await api('/api/yarn/weaver-ledger?weaver=' + encodeURIComponent(weaver)); } catch (e) { return toast(e.message, 'bad'); }
+    dialog(`${weaver} · yarn ledger`, `<div class="badges">${Object.entries(d.balance).map(([c, b]) => `<span class="badge blue">${esc(c)}: ${fmt(b, 3)} kg with weaver</span>`).join('') || '<span class="muted small">No yarn given yet.</span>'}</div>
+      <div class="list" style="margin-top:10px;max-height:50vh;overflow:auto">${d.moves.slice().reverse().map((m) => `<div class="logline"><b>${dmy(m.move_date)}</b> · ${esc(m.slip_no)} · WO ${esc(m.wo_no)} · ${esc(m.color)}<br>
+        ${m.kind === 'deliver' ? 'Out <b>' + fmt(m.kg, 3) + '</b>' : 'Back <b>' + fmt(m.kg, 3) + '</b>'} kg · balance <b>${fmt(m.balance, 3)}</b></div>`).join('')}</div>
+      <p class="muted small">Balance = yarn given minus yarn returned. Used yarn is checked when the weaver bill is entered.</p>`, [{ text: 'Close', cls: 'blue' }]);
+  }
+
+  // ---- form (new / edit) - same fields and calculation as the desktop
+  const neOf = (v) => { const m = String(v || '').trim().match(/^(\d+(?:\.\d+)?)\s*(?:s|ne)?$/i); return m ? +m[1] : 0; };
+  function woForm(o) {
+    const used = new Set(woList.filter((w) => !o || w.id !== o.id).map((w) => w.running_order_id));   // one weaver order per Running Sheet order
+    const ro = orders.filter((r) => !used.has(r.id) && (r.order_status !== 'Completed' || (o && r.id === o.running_order_id)));
+    const v = o || { beams: [], wefts: [{}, {}], firm: 'KLF' };
+    const inp = (id, label, val, extra) => `<div><label class="lbl">${label}</label><input id="${id}" value="${esc(val == null || val === 0 ? '' : val)}" ${extra || ''}></div>`;
+    $('woForm').innerHTML = `<button class="back" id="wfBack">‹ Back</button>
+      <div class="card"><h3 style="margin:0">${o ? 'Edit WO ' + esc(o.wo_no) : 'New weaver order'}</h3>
+        <p class="muted small">${o && o.status === 'approved' ? 'This order is approved. Saving a change sends it back for approval (new version).' : 'Saved orders wait for the owner’s approval. PDF and yarn delivery open after approval.'}</p>
+        <label class="lbl">Running Sheet order (weaver · PO · buyer) *</label>
+        <select id="fRo"><option value="">Choose...</option>${ro.map((r) => `<option value="${r.id}" ${v.running_order_id === r.id ? 'selected' : ''}>${esc(r.weaver)} · PO ${esc(r.po_no || '-')} · ${esc(r.buyer)} · Row #${r.sheet_row}</option>`).join('')}</select>
+        <div class="grid2"><div><label class="lbl">Firm</label><select id="fFirm"><option ${v.firm === 'KLF' ? 'selected' : ''}>KLF</option><option ${v.firm === 'SKDF' ? 'selected' : ''}>SKDF</option></select></div>
+          ${inp('fWo', 'Weaving Order No *', v.wo_no)}${inp('fBuyer', 'Buyer', v.buyer)}${inp('fPo', 'Buyer Ref / PO', v.po_no)}</div>
+        ${inp('fDesign', 'Design *', v.design)}
+        <div class="grid2">${inp('fDue', 'Delivery date', v.delivery_date, 'type="date"')}${inp('fWages', 'Wages (paise / pick) *', v.wages, 'inputmode="decimal"')}</div></div>
+      <div class="card"><h3 style="margin:0">Construction</h3>
+        <div class="grid2">${inp('fWarpC', 'Warp count', v.warp_count)}${inp('fWeftC', 'Weft count', v.weft_count)}${inp('fWeave', 'Weave', v.weave)}${inp('fReed', 'On-loom reed', v.reed, 'inputmode="decimal"')}
+          ${inp('fPick', 'On-loom pick', v.pick, 'inputmode="decimal"')}${inp('fWidth', 'On-loom width (inch)', v.onloom_width, 'inputmode="decimal"')}
+          <div><label class="lbl">Weaving width (+2.5)</label><input id="fWW" disabled></div>${inp('fCrimp', 'Crimp %', v.crimp_pct, 'inputmode="decimal"')}</div></div>
+      <div class="card"><h3 style="margin:0">Warp beams (m) <span class="muted small">up to 8</span></h3>
+        <div class="beams" id="fBeams" style="margin-top:8px">${Array.from({ length: 8 }, (_, i) => `<input placeholder="B${i + 1}" inputmode="decimal" value="${v.beams[i] || ''}">`).join('')}</div></div>
+      <div class="card"><h3 style="margin:0">Weft <span class="muted small">count, colour, g per fabric metre</span></h3>
+        <div id="fWefts" style="margin-top:8px"></div><button class="btn secondary sm" id="fAddW">+ Add weft</button></div>
+      <div class="roll-panel"><span class="rp-title">WEFT YARN FOR THIS ORDER</span>
+        <div class="rp-grid"><div><small>Total warp</small><b id="sWarp">-</b></div><div><small>Fabric m</small><b id="sFab">-</b></div><div><small>Total weft</small><b class="big" id="sKg">-</b></div></div>
+        <div class="rp-hint" id="sChk"></div></div>
+      <div class="card"><label class="lbl" style="margin-top:0">Remarks</label><input id="fRem" value="${esc(v.remarks || '')}"><div id="fErr" class="warn red hidden"></div></div>
+      <div class="actions"><button class="btn ${isAdmin() ? 'secondary' : 'blue'}" id="fSave">Save &amp; send for approval</button>${isAdmin() ? '<button class="btn blue" id="fSaveA">Save &amp; approve</button>' : ''}</div>`;
+    const wrow = (w) => `<div class="wrow"><input data-n placeholder="Count" value="${esc(w.count || '')}"><input data-c placeholder="Colour" value="${esc(w.color || '')}"><input data-g placeholder="g/m" inputmode="decimal" value="${w.gpm || ''}"><button class="linkbtn" data-x aria-label="Remove">×</button><div class="k" data-k></div></div>`;
+    $('fWefts').innerHTML = v.wefts.map(wrow).join('');
+    $('fAddW').onclick = () => { $('fWefts').insertAdjacentHTML('beforeend', wrow({})); calc(); };
+    $('fWefts').addEventListener('click', (e) => { if (e.target.dataset.x !== undefined) { e.target.closest('.wrow').remove(); calc(); } });
+    $('fRo').onchange = () => {
+      const r = orders.find((x) => x.id === +$('fRo').value); if (!r) return;
+      $('fFirm').value = (r.klf_skdf || '').toUpperCase() === 'SKDF' ? 'SKDF' : 'KLF';
+      $('fBuyer').value = r.buyer || ''; $('fPo').value = r.po_no || '';
+      if (!$('fWo').value) $('fWo').value = r.weaving_order_no || '';
+      if (!$('fDesign').value) $('fDesign').value = r.description || '';
+      if (!$('fCrimp').value && num(r.crimp_pct) > 0 && num(r.crimp_pct) < 30) $('fCrimp').value = r.crimp_pct;
+      if (!$('fWages').value && num(r.weaver_pick_rate)) $('fWages').value = num(String(r.weaver_pick_rate).replace(/p.*/i, ''));
+      calc();
+    };
+    const beams = () => [...$('fBeams').querySelectorAll('input')].map((i) => num(i.value)).filter((x) => x > 0);
+    const wefts = () => [...$('fWefts').querySelectorAll('.wrow')].map((r) => ({ count: r.querySelector('[data-n]').value.trim(), color: r.querySelector('[data-c]').value.trim(), gpm: num(r.querySelector('[data-g]').value) })).filter((w) => w.count || w.color || w.gpm);
+    function calc() {
+      const w = num($('fWidth').value), ww = w ? w + 2.5 : 0; $('fWW').value = ww ? ww.toFixed(2) : '';
+      const tw = beams().reduce((a, b) => a + b, 0), fab = tw * (1 - num($('fCrimp').value) / 100);
+      let tot = 0;
+      $('fWefts').querySelectorAll('.wrow').forEach((r) => { const kg = fab * num(r.querySelector('[data-g]').value) / 1000; tot += kg; r.querySelector('[data-k]').textContent = kg ? '= ' + fmt(kg, 3) + ' kg' : ''; });
+      $('sWarp').textContent = fmt(tw, 0); $('sFab').textContent = fmt(fab, 0); $('sKg').textContent = fmt(tot, 1) + ' kg';
+      const rc = [...new Set(wefts().map((x) => x.count).filter(Boolean))];
+      const ne = neOf($('fWeftC').value) || (rc.length === 1 ? neOf(rc[0]) : 0), pick = num($('fPick').value), sum = wefts().reduce((a, x) => a + x.gpm, 0);
+      const exp = ne && pick && ww ? pick * ww / (ne * 1.6934) : 0;
+      $('sChk').textContent = exp && sum ? (Math.abs(sum - exp) / exp > 0.05
+        ? `Check g/m: colours add up to ${fmt(sum, 2)} g/m, but pick ${pick} x ${ww}" with ${ne}s weft gives about ${fmt(exp, 2)} g/m.`
+        : `g/m matches the construction (about ${fmt(exp, 2)} g/m) ✓`) : (sum ? '' : 'Enter colours and g/m.');
+    }
+    $('woForm').oninput = calc; calc();
+    const payload = () => ({ id: o ? o.id : undefined, running_order_id: +$('fRo').value || null, firm: $('fFirm').value, wo_no: $('fWo').value.trim(),
+      buyer: $('fBuyer').value.trim(), po_no: $('fPo').value.trim(), design: $('fDesign').value.trim(), warp_count: $('fWarpC').value.trim(),
+      weft_count: $('fWeftC').value.trim(), weave: $('fWeave').value.trim(), reed: num($('fReed').value), pick: num($('fPick').value),
+      onloom_width: num($('fWidth').value), crimp_pct: num($('fCrimp').value), wages: num($('fWages').value), beams: beams(), wefts: wefts(), remarks: $('fRem').value.trim(), delivery_date: $('fDue').value });
+    let busy = false;
+    const save = async (approve) => {
+      if (busy) return; busy = true; $('fErr').classList.add('hidden');
+      try {
+        const d = await api('/api/wo/save', payload()).catch((e) => ({ error: e.message }));
+        if (d.status !== 'success') { $('fErr').textContent = d.error || 'Not saved'; $('fErr').classList.remove('hidden'); return $('fErr').scrollIntoView({ block: 'center' }); }
+        if (approve) { const a = await api('/api/wo/approve', { id: d.id }).catch((e) => ({ error: e.message })); if (a.status !== 'success' && !/Already/.test(a.error || '')) toast(a.error, 'bad'); }
+        toast(approve ? 'Saved and approved' : 'Saved - waiting for approval', 'good');
+        setWoF(approve ? 'approved' : 'pending'); loadWO(); openWO(d.id);
+      } finally { busy = false; }
+    };
+    $('fSave').onclick = () => save(false);
+    if ($('fSaveA')) $('fSaveA').onclick = () => save(true);
+    $('wfBack').onclick = () => (o ? openWO(o.id) : show('wo'));
+    show('woform');
+  }
 
   // ---------- boot ----------
   (async () => {
