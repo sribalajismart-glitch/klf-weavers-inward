@@ -22,7 +22,7 @@
 
   function load(key, def) { try { const v = localStorage.getItem(key); return v == null ? def : JSON.parse(v); } catch (e) { return def; } }
   function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* ignore */ } }
-  let settings = Object.assign({ server: 'http://192.168.1.47:8081', lastMobile: '' }, load('wi.settings', {}));
+  let settings = Object.assign({ server: 'http://192.168.1.47:8081', lastMobile: '', slipPrinter: '', slipPrinterName: '', slipCols: '48' }, load('wi.settings', {}));
   let token = load('wi.token', '');
   const base = () => servedByServer ? '' : String(settings.server || '').replace(/\/+$/, '');
 
@@ -149,7 +149,7 @@
     if (v === 'wo') loadWO();
     if (v === 'slips') loadSlips();
     if (v === 'alerts') loadAlerts();
-    if (v === 'settings') loadStatus();
+    if (v === 'settings') { loadStatus(); renderInUse(); }
   }
   document.querySelectorAll('.tabbar button').forEach((b) => b.addEventListener('click', () => show(b.dataset.v)));
   $('settingsBtn').onclick = () => show('settings');
@@ -489,7 +489,7 @@
   $('logoutBtn').onclick = async () => { try { await api('/api/logout', {}); } catch (e) { /* ignore */ } token = ''; save('wi.token', ''); showLogin(); };
 
   // ---------- weaver orders + weft yarn (v1.2, same rules as the desktop: server checks everything) ----------
-  const Native = isNative && Cap.Plugins && Cap.Plugins.KlfNative;
+  const Native = isNative && Cap.Plugins && Cap.Plugins.KlfNative;   // order PDF share
   const isAdmin = () => me && me.role === 'admin';
   const dmy = (s) => s ? String(s).slice(8, 10) + '-' + String(s).slice(5, 7) + '-' + String(s).slice(0, 4) : '';
   async function apiText(path) {
@@ -498,14 +498,86 @@
     if (!r.ok) { let m = ''; try { m = JSON.parse(t).error; } catch (e) { /* not json */ } throw new Error(m || 'Server error ' + r.status); }
     return t;
   }
-  // 80mm slip: phone -> Android print (RP3230ABW print service); browser -> slip window that prints itself
+  // 80mm slip: phone -> Bluetooth/LAN slip printer (ESC/POS, same as KLF Dispatch); browser -> slip window that prints itself
+  const BtPrinter = isNative && Cap.Plugins && Cap.Plugins.BtPrinter;
+  // The server's slip page is the single source of the slip's content; turn it into printer lines.
+  function slipJob(html) {
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const p = new Printers.EscPos(parseInt(settings.slipCols, 10) || 48);
+    if (Printers.logo()) p.image(Printers.logo());
+    for (const el of body.children) {
+      const t = el.textContent.replace(/\s+/g, ' ').trim(), cl = el.classList;
+      if (el.tagName === 'H1') p.line(t, { align: 'center', bold: true, dark: true, h: 2 });
+      else if (el.tagName === 'HR') p.rule('-');
+      else if (el.tagName === 'TABLE') el.querySelectorAll('tr').forEach((tr) => { const td = tr.querySelectorAll('td'); p.lr(td[0].textContent.trim() + ':', td[1].textContent.trim(), { bold: true }); });
+      else if (cl.contains('big')) p.line(t, { align: 'center', bold: true, w: 2, h: 2 });
+      else if (cl.contains('b')) p.line(' ' + t + ' ', { align: 'center', bold: true, invert: true });
+      else if (cl.contains('c')) Printers.headerLines(t, p.cols).forEach((x) => p.line(x, { align: 'center' }));
+      else if (cl.contains('sig')) { const sp = el.querySelectorAll('span'); p.feed(3); p.lr(sp[0].innerHTML.replace(/<br>/gi, ' '), sp[1] ? sp[1].textContent : ''); }
+      else if (el.tagName === 'DIV' && t) Printers.wrap(t, p.cols).forEach((x) => p.line(x));
+    }
+    return p.cut().result();
+  }
+  async function sendToPrinter(job) {
+    if (!settings.slipPrinter) {
+      if (await ask('No slip printer', 'Choose the slip printer once in Settings (Find printers).', 'Open Settings')) show('settings');
+      return false;
+    }
+    try { await BtPrinter.print({ address: settings.slipPrinter, data: Printers.toBase64(job.bytes) }); return true; }
+    catch (e) { return (await ask('Print failed', esc(e.message || e), 'Retry', 'Skip')) ? sendToPrinter(job) : false; }
+  }
   async function printSlip(id, win) {
     try {
       const html = await apiText('/api/yarn/slip?id=' + id);
-      if (Native) await Native.printHtml({ html, job: 'Yarn slip ' + id });
+      if (BtPrinter) { if (await sendToPrinter(slipJob(html))) toast('Slip printed', 'good'); }
       else if (win) { win.document.write(html); win.document.close(); }
     } catch (e) { if (win) win.close(); toast('Slip not printed: ' + e.message, 'bad'); }
   }
+  // ---- printer setup (Settings), same search as KLF Dispatch: paired + nearby Bluetooth + Wi-Fi/LAN port 9100
+  function renderInUse() {
+    const a = settings.slipPrinter, label = !a ? 'Not set – press Find printers' : a.startsWith('tcp:') ? (settings.slipPrinterName ? settings.slipPrinterName + ' · ' : '') + 'Wi-Fi/LAN · ' + a.slice(4) : (settings.slipPrinterName || a) + ' · Bluetooth';
+    $('inUseList').innerHTML = `<div class="prow"><div class="ico">SLIP</div><div class="info"><b>80mm yarn slip printer</b><span>${esc(label)}</span></div>${a ? '<span class="pill-ok">Set</span>' : ''}</div>`;
+    $('sSlipCols').value = settings.slipCols || '48';
+  }
+  function usePrinter(d) { settings.slipPrinter = d.address; settings.slipPrinterName = d.name || ''; save('wi.settings', settings); renderInUse(); toast('Slip printer set', 'good'); }
+  let found = [];
+  function renderFound() {
+    $('foundList').innerHTML = found.map((d, i) => `<div class="prow"><div class="info"><b>${esc(d.name || d.address)}</b><span>${esc(d.kind === 'lan' ? 'Wi-Fi/LAN · ' + d.host + ':' + d.port : 'Bluetooth · ' + (d.paired ? 'paired' : 'not paired'))}</span></div>
+      <div class="acts">${d.kind === 'bluetooth' && !d.paired ? `<button class="btn secondary sm" data-pair="${i}">Pair</button>` : `<button class="btn secondary sm" data-use="${i}">Use</button>`}</div></div>`).join('');
+  }
+  $('findPrintersBtn').onclick = async () => {
+    if (!BtPrinter) return toast('Printer search works in the Android app', 'bad');
+    const btn = $('findPrintersBtn'), t0 = Date.now(), all = new Map(), errors = [];
+    btn.disabled = true; btn.textContent = 'Searching…';
+    const add = (list) => (list || []).forEach((d) => all.set(d.address, Object.assign({}, all.get(d.address) || {}, d)));
+    await Promise.all([
+      BtPrinter.listPaired().then((r) => add((r.devices || []).map((d) => Object.assign({ kind: 'bluetooth', paired: true }, d)))).catch((e) => errors.push(e.message || String(e))),
+      BtPrinter.discover({ seconds: 10 }).then((r) => add(r.devices)).catch((e) => errors.push(e.message || String(e))),
+      BtPrinter.scanLan({}).then((r) => add(r.devices)).catch((e) => errors.push(e.message || String(e)))
+    ]);
+    found = [...all.values()].sort((a, b) => (a.kind === 'lan' ? 0 : 1) - (b.kind === 'lan' ? 0 : 1) || (b.paired ? 1 : 0) - (a.paired ? 1 : 0));
+    renderFound();
+    $('findInfo').textContent = 'Found ' + found.length + ' in ' + Math.round((Date.now() - t0) / 1000) + ' s' + (errors.length ? ' · ' + errors[0] : '');
+    btn.disabled = false; btn.textContent = 'Find printers';
+  };
+  $('foundList').addEventListener('click', async (e) => {
+    const u = e.target.closest('[data-use]'); if (u) return usePrinter(found[+u.dataset.use]);
+    const pr = e.target.closest('[data-pair]'); if (!pr) return;
+    const d = found[+pr.dataset.pair];
+    try {
+      await BtPrinter.pair({ address: d.address }); toast('Confirm pairing on the screen (PIN 0000 or 1234)');
+      setTimeout(async () => { try { const r = await BtPrinter.listPaired(); if ((r.devices || []).some((x) => x.address === d.address)) { d.paired = true; renderFound(); } } catch (x) { /* ignore */ } }, 8000);
+    } catch (x) { dialog('Pairing', esc(x.message || x), [{ text: 'OK', cls: 'blue' }]); }
+  });
+  $('lanUseBtn').onclick = () => {
+    const m = $('lanIp').value.trim().replace(/^tcp:/i, '').match(/^([A-Za-z0-9.-]+)(?::(\d{1,5}))?$/);
+    if (!m) return toast('Type the printer IP, e.g. 192.168.1.60', 'bad');
+    usePrinter({ address: 'tcp:' + m[1] + ':' + (m[2] || '9100'), name: 'LAN ' + m[1] });
+  };
+  $('sSlipCols').onchange = () => { settings.slipCols = $('sSlipCols').value; save('wi.settings', settings); };
+  $('testSlipBtn').onclick = async () => { if (!BtPrinter) return toast('Printing works in the Android app', 'bad'); if (await sendToPrinter(Printers.testSlip(parseInt(settings.slipCols, 10)))) toast('Test sent', 'good'); };
+  $('printerCard').classList.toggle('hidden', !BtPrinter);
+  if (window.Printers) Printers.loadLogo('img/logo.png');
   async function orderPdf(o) {
     const path = '/api/wo/pdf?download=1&id=' + o.id;
     if (!Native) return window.open(base() + path, '_blank');
@@ -586,7 +658,7 @@
     P.querySelectorAll('[data-dl]').forEach((b) => b.onclick = () => yarnMove(o, o.yarn[+b.dataset.dl], 'deliver', again));
     P.querySelectorAll('[data-rt]').forEach((b) => b.onclick = () => yarnMove(o, o.yarn[+b.dataset.rt], 'return', again));
     P.querySelectorAll('[data-ex]').forEach((b) => b.onclick = () => extraReq(o, o.yarn[+b.dataset.ex], again));
-    P.querySelectorAll('[data-slip]').forEach((b) => b.onclick = () => printSlip(b.dataset.slip, Native ? null : window.open('', '_blank', 'width=420,height=700')));
+    P.querySelectorAll('[data-slip]').forEach((b) => b.onclick = () => printSlip(b.dataset.slip, BtPrinter ? null : window.open('', '_blank', 'width=420,height=700')));
     P.querySelectorAll('[data-xa],[data-xr]').forEach((b) => b.onclick = async () => done(await api('/api/yarn/extra-decide', { id: +(b.dataset.xa || b.dataset.xr), approve: !!b.dataset.xa }).catch((e) => ({ error: e.message }))));
     P.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => dialog('Delete this yarn slip?', '<p class="muted small">The kg go back to the order balance. The reason is saved in the log.</p><label class="lbl">Reason</label><input id="ydWhy"><div id="ydErr" class="warn red hidden"></div>',
       [{ text: 'Cancel' }, { text: 'Delete', cls: 'blue', keep: true, fn: async () => {
@@ -602,7 +674,7 @@
          <div><label class="lbl">Yarn lot / count</label><input id="ymLot"></div><div><label class="lbl">Bags / cones</label><input id="ymBags"></div></div>
        <label class="lbl">Remarks</label><input id="ymRem"><div id="ymErr" class="warn red hidden"></div>`,
       [{ text: 'Cancel' }, { text: 'Save & print slip', cls: 'blue', keep: true, fn: async () => {
-        const win = Native ? null : window.open('', '_blank', 'width=420,height=700');   // opened on the tap so the browser allows it
+        const win = BtPrinter ? null : window.open('', '_blank', 'width=420,height=700');   // opened on the tap so the browser allows it
         const d = await api('/api/yarn/move', { order_id: o.id, color: y.color, kind, kg: num($('ymKg').value), date: $('ymDate').value, lot: $('ymLot').value, bags: $('ymBags').value, remarks: $('ymRem').value }).catch((e) => ({ error: e.message }));
         if (d.status !== 'success') { if (win) win.close(); $('ymErr').textContent = d.error; return $('ymErr').classList.remove('hidden'); }
         $('dialog').classList.add('hidden'); toast(d.message, 'good'); printSlip(d.move_id, win); after();

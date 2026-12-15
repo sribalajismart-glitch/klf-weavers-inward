@@ -194,6 +194,18 @@
             <button class="btn secondary" id="logoutBtn">Logout</button>
           </div>
         </div>
+        <div class="card" id="printerCard">
+          <h3>Yarn slip printer <small class="muted">(same as KLF Dispatch)</small></h3>
+          <div class="plist" id="inUseList"></div>
+          <button class="btn blue full" id="findPrintersBtn">Find printers</button>
+          <p class="muted small center" id="findInfo">Searches Bluetooth, Wi-Fi and LAN</p>
+          <div class="plist" id="foundList"></div>
+          <label class="lbl">Or LAN printer IP</label>
+          <div class="grid-ans"><input id="lanIp" inputmode="decimal" placeholder="e.g. 192.168.1.60 (port 9100)"><button class="btn secondary sm" id="lanUseBtn">Use</button></div>
+          <label class="lbl">Paper width</label>
+          <select id="sSlipCols"><option value="48">80mm (48 characters)</option><option value="42">80mm narrow (42 characters)</option><option value="32">58mm (32 characters)</option></select>
+          <button class="btn secondary full" id="testSlipBtn">Print test slip</button>
+        </div>
         <div class="card" id="serverCard">
           <h3>Server</h3>
           <label class="lbl">Weavers Inward server address</label>
@@ -240,6 +252,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
+  <script src="js/printers.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

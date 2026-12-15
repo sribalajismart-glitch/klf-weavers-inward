@@ -17,7 +17,7 @@ The phone app for weavers fabric inward at Kanka Lakshmi Fabrics (KLF) and Shri 
   - Make or edit a weaver order. It waits for the owner's approval.
   - The owner approves the order and the wages.
   - After approval: share the order form PDF, deliver or return weft yarn, and ask for extra yarn (the owner approves it).
-  - Each yarn slip prints as an 80mm slip through the Android print dialog, so the RP3230ABW needs its Android print service installed.
+  - Each yarn slip prints as an 80mm slip on the Bluetooth or Wi-Fi/LAN slip printer, using the same connection as the KLF Dispatch app. Choose the printer once under Settings > Yarn slip printer > Find printers.
   - Each login sees only its own tabs: inward staff see the inward tabs, and Weaver order staff see only the Yarn tab.
 
 ## Get the APK

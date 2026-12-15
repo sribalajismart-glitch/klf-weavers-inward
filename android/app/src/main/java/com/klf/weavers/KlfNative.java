@@ -1,12 +1,7 @@
 package com.klf.weavers;
 
-import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.print.PrintAttributes;
-import android.print.PrintManager;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -19,32 +14,9 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-/** Phone-only helpers: print the 80mm yarn slip (Android print service) and share the order form PDF. */
+/** Phone-only helper: share the order form PDF. */
 @CapacitorPlugin(name = "KlfNative")
 public class KlfNative extends Plugin {
-    private WebView printView; // kept so the page is not garbage-collected while printing
-
-    @PluginMethod
-    public void printHtml(PluginCall call) {
-        String html = call.getString("html", "");
-        String job = call.getString("job", "Yarn slip");
-        getActivity().runOnUiThread(() -> {
-            printView = new WebView(getActivity());
-            printView.setWebViewClient(new WebViewClient() {
-                boolean done;
-                @Override
-                public void onPageFinished(WebView v, String url) {
-                    if (done) return;
-                    done = true;
-                    PrintManager pm = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
-                    pm.print(job, v.createPrintDocumentAdapter(job), new PrintAttributes.Builder().build());
-                    call.resolve();
-                }
-            });
-            printView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
-        });
-    }
-
     @PluginMethod
     public void sharePdf(PluginCall call) {
         String url = call.getString("url", ""), token = call.getString("token", ""), name = call.getString("name", "order.pdf");
