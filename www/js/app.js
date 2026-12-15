@@ -9,7 +9,8 @@
  */
 (function () {
   'use strict';
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
+  const colourOf = (d) => { const m = String(d || '').match(/\bCOL(?:OU?R)?\s*[:.\-]?\s*([^/|]+?)\s*$/i); const c = m ? m[1].replace(/^[:.\-\s]+/, '').replace(/\s+/g, ' ').trim() : ''; return /[a-z0-9]/i.test(c) ? c.slice(0, 28) : ''; };
   const $ = (id) => document.getElementById(id);
   const MAX_PIECES = 40;
 
@@ -124,6 +125,14 @@
     $('sServer').value = settings.server;
     $('verLine').textContent = `KLF Weavers Inward v${VERSION}` + (isNative ? ' (Android)' : '');
     if (user.must_change) { pinDialog(true); return; }
+    const inward = user.role === 'admin' || (user.perms || []).includes('inward');
+    document.querySelector('.tabbar').classList.toggle('hidden', !inward);
+    if (!inward) {
+      $('noAccessText').textContent = (user.perms || []).includes('wo')
+        ? 'Your login is for Weaver orders & yarn only. Use it on the office computer for now; those screens come to the phone app in the next update.'
+        : 'Your login has no screens yet. Ask the admin to give you access.';
+      show('noaccess'); return;
+    }
     $('inDate').value = today();
     await loadOrders();
     restoreDraft();
@@ -368,7 +377,7 @@
       $('slipList').innerHTML = slips.length ? slips.map((x, i) => {
         const inSheet = (x.sync_status || '').startsWith('Synced');
         return `<div class="slip" data-i="${i}"><div class="top"><div><b>${esc(x.weaver_name)}</b>
-          <div class="meta">DC <b>${esc(x.weaver_dc_no)}</b> · PO ${esc(x.po_no)} · ${esc(x.inward_date)}</div></div>
+          <div class="meta">DC <b>${esc(x.weaver_dc_no)}</b> · PO ${esc(x.po_no)} · ${esc(x.inward_date)}</div>${colourOf(x.fabric_quality) ? `<div class="meta"><span style="display:inline-block;margin-top:4px;padding:2px 10px;border-radius:999px;background:#eef2ff;color:#3730a3;font-weight:700">${esc(colourOf(x.fabric_quality))}</span></div>` : ''}</div>
           <div><div class="m">${fmt(num(x.total_meters))}</div><div class="meta" style="text-align:right">${x.no_of_pieces} pcs</div></div></div>
           <div class="foot"><span>${esc(x.inward_no)}</span><span class="${inSheet ? 'ok' : (x.linked ? 'wait' : '')}">${inSheet ? '✓ in sheet' : (x.linked ? 'sheet pending' : 'history')}</span></div></div>`;
       }).join('') : '<div class="empty">No slips for this period.</div>';
@@ -380,7 +389,7 @@
     const btns = [{ text: 'Share', fn: () => share(shareText({ inward_no: x.inward_no, weaver_name: x.weaver_name, weaver_dc_no: x.weaver_dc_no, no_of_pieces: x.no_of_pieces, total_meters: num(x.total_meters), po_no: x.po_no, sheet_row: x.running_sheet_row, new_received: num(x.new_received) })) },
       { text: 'Close', cls: 'blue' }];
     if (me.role === 'admin') btns.unshift({ text: 'Delete', fn: () => delSlip(x) });
-    dialog(`${x.inward_no}`, `<b>${esc(x.weaver_name)}</b> · DC ${esc(x.weaver_dc_no)}<br><span class="muted small">${esc(x.buyer_name)} · PO ${esc(x.po_no)} · ${esc(x.inward_date)}</span>
+    dialog(`${x.inward_no}`, `<b>${esc(x.weaver_name)}</b> · DC ${esc(x.weaver_dc_no)}<br><span class="muted small">${esc(x.buyer_name)} · PO ${esc(x.po_no)} · ${esc(x.inward_date)}${colourOf(x.fabric_quality) ? ' · <b>' + esc(colourOf(x.fabric_quality)) + '</b>' : ''}</span>
       <div class="pcs-chips">${(x.pieces_list || []).map((p, j) => `<span class="chip2">#${j + 1} <b>${fmt(num(p))}</b></span>`).join('')}</div>
       <div class="nums"><span>Gross <b>${fmt(num(x.total_meters))}</b></span><span>Net OK <b>${fmt(num(x.net_okay_meters))}</b></span></div>
       <p class="muted small">${esc(x.sync_status)}</p>`, btns);
