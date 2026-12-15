@@ -9,7 +9,7 @@
  */
 (function () {
   'use strict';
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   const $ = (id) => document.getElementById(id);
   const MAX_PIECES = 40;
 
@@ -124,6 +124,14 @@
     $('sServer').value = settings.server;
     $('verLine').textContent = `KLF Weavers Inward v${VERSION}` + (isNative ? ' (Android)' : '');
     if (user.must_change) { pinDialog(true); return; }
+    const inward = user.role === 'admin' || (user.perms || []).includes('inward');
+    document.querySelector('.tabbar').classList.toggle('hidden', !inward);
+    if (!inward) {
+      $('noAccessText').textContent = (user.perms || []).includes('wo')
+        ? 'Your login is for Weaver orders & yarn only. Use it on the office computer for now; those screens come to the phone app in the next update.'
+        : 'Your login has no screens yet. Ask the admin to give you access.';
+      show('noaccess'); return;
+    }
     $('inDate').value = today();
     await loadOrders();
     restoreDraft();
