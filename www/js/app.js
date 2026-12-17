@@ -344,7 +344,9 @@
     }
   }
   function shareText(d) {
-    return `Inward ${d.inward_no}\n${d.weaver_name} · DC ${d.weaver_dc_no}\n${d.no_of_pieces} pcs · ${fmt(d.total_meters)} m\nPO ${d.po_no} · Row #${d.sheet_row}\nReceived now ${fmt(d.new_received)} m`;
+    const o = orders.find((x) => x.sheet_row == d.sheet_row && String(x.po_no || '') === String(d.po_no || '')) || orders.find((x) => x.sheet_row == d.sheet_row);
+    const warp = o ? num(o.weaving_order_meters) : 0, total = num(d.new_received) || (o ? num(o.received_meters) : 0);
+    return `Inward ${d.inward_no}\n${d.weaver_name} · DC ${d.weaver_dc_no}\n${d.no_of_pieces} pcs · ${fmt(d.total_meters)} m\nPO ${d.po_no} · Row #${d.sheet_row}\nWarp meter ${warp ? fmt(warp) + ' m' : '-'}\nTotal received ${fmt(total)} m`;
   }
   async function share(text) {
     const SharePlugin = isNative && Cap.Plugins && Cap.Plugins.Share;
