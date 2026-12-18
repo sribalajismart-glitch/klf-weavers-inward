@@ -608,7 +608,7 @@
     const list = woList.filter((o) => (woF === 'all' || woState(o) === woF) && (!q || q.split(/\s+/).every((w) => [o.weaver, o.wo_no, o.po_no, o.buyer, o.design, o.firm].join(' ').toLowerCase().includes(w))));
     $('woList').innerHTML = list.length ? list.map((o) => `<div class="order" data-wo="${o.id}">
       <div class="top"><div><div class="buyer">${esc(o.weaver)}</div><div class="meta">WO <b>${esc(o.wo_no)}</b> v${o.version} · ${esc(o.buyer)} · PO ${esc(o.po_no || '-')}</div></div>${woBadge(o)}</div>
-      <div class="q">${esc(o.design)}${o.pending_extras ? ' · <b style="color:var(--red)">' + o.pending_extras + ' extra yarn request</b>' : ''}</div>
+      <div class="q">${esc(o.design)}${o.pending_extras ? ' · <b style="color:var(--red)">' + o.pending_extras + ' extra delivery request</b>' : ''}</div>
       <div class="bar"><i style="width:${o.yarn_allowed ? Math.min(100, o.yarn_delivered / o.yarn_allowed * 100) : 0}%"></i></div>
       <div class="nums"><span>Weft given <b>${fmt(o.yarn_delivered, 1)}</b></span><span>Allowed <b>${fmt(o.yarn_allowed, 1)} kg</b></span></div></div>`).join('')
       : '<div class="empty">Nothing here.</div>';
@@ -638,8 +638,8 @@
         <div class="bar"><i style="width:${y.allowed ? Math.min(100, (y.delivered - y.returned) / y.allowed * 100) : 0}%"></i></div>
         <div class="nums"><span>Allowed <b>${fmt(y.allowed, 3)}</b></span><span>Given <b>${fmt(y.delivered, 3)}</b></span><span>Back <b>${fmt(y.returned, 3)}</b></span></div>
         ${y.extra ? `<div class="meta">Planned ${fmt(y.planned, 3)} + extra ${fmt(y.extra, 3)}</div>` : ''}
-        <div class="btn3">${canDeliver ? `<button class="btn blue sm" data-dl="${i}">Deliver</button>` : ''}${y.delivered - y.returned > 0 ? `<button class="btn secondary sm" data-rt="${i}">Return</button>` : ''}${ok && !o.closed ? `<button class="btn secondary sm" data-ex="${i}">Extra</button>` : ''}</div></div>`).join('')}</div>
-      ${o.extras.length ? '<h2 class="sec">Extra yarn requests</h2>' + o.extras.map((x) => `<div class="${x.status === 'pending' ? 'warn' : 'card'}"><b>${fmt(x.kg, 3)} kg ${esc(x.color)}</b> · ${esc(x.reason)}<div class="muted small">by ${esc(x.requested_by.split(' (')[0])} ${esc(x.requested_at.slice(0, 16))}</div>
+        <div class="btn3">${canDeliver ? `<button class="btn blue sm" data-dl="${i}">Deliver</button>` : ''}${y.delivered - y.returned > 0 ? `<button class="btn secondary sm" data-rt="${i}">Return</button>` : ''}${ok && !o.closed ? `<button class="btn secondary sm" data-ex="${i}">Extra delivery</button>` : ''}</div></div>`).join('')}</div>
+      ${o.extras.length ? '<h2 class="sec">Extra delivery requests</h2>' + o.extras.map((x) => `<div class="${x.status === 'pending' ? 'warn' : 'card'}"><b>${fmt(x.kg, 3)} kg ${esc(x.color)}</b> · ${esc(x.reason)}<div class="muted small">by ${esc(x.requested_by.split(' (')[0])} ${esc(x.requested_at.slice(0, 16))}</div>
         ${x.status === 'pending' ? (isAdmin() ? `<div class="btn2"><button class="btn secondary sm" data-xr="${x.id}">Reject</button><button class="btn blue sm" data-xa="${x.id}">Approve</button></div>` : '<b>Waiting for owner</b>') : `<span class="badge ${x.status === 'approved' ? 'green' : 'red'}">${x.status}</span> <span class="muted small">by ${esc(x.decided_by.split(' (')[0])}</span>`}</div>`).join('') : ''}
       <h2 class="sec">Yarn slips</h2>
       <div class="list">${o.moves.length ? o.moves.map((m) => `<div class="slip"><div class="top"><div><b>${esc(m.slip_no)}</b> ${m.kind === 'return' ? '<span class="badge amber">Return</span>' : ''}
@@ -684,12 +684,12 @@
     setTimeout(() => $('ymKg').focus(), 50);
   }
   function extraReq(o, y, after) {
-    dialog(`Extra yarn · ${y.shade || y.color}`, `<p class="muted small">The owner approves it; then it is added to the allowed kg. Balance now ${fmt(y.balance, 3)} kg.</p>
-      <div class="grid2"><div><label class="lbl">Extra kg</label><input id="exKg" inputmode="decimal"></div><div><label class="lbl">Reason</label><input id="exWhy" placeholder="weft breakage..."></div></div><div id="exErr" class="warn red hidden"></div>`,
-      [{ text: 'Cancel' }, { text: 'Send request', cls: 'blue', keep: true, fn: async () => {
+    dialog(`Extra delivery request · ${y.shade || y.color}`, `<p class="muted small">The owner approves it; then that much more yarn can be delivered for this order. Balance now ${fmt(y.balance, 3)} kg.</p>
+      <div class="grid2"><div><label class="lbl">Extra kg to deliver</label><input id="exKg" inputmode="decimal"></div><div><label class="lbl">Reason</label><input id="exWhy" placeholder="weft breakage..."></div></div><div id="exErr" class="warn red hidden"></div>`,
+      [{ text: 'Cancel' }, { text: 'Send delivery request', cls: 'blue', keep: true, fn: async () => {
         const d = await api('/api/yarn/extra', { order_id: o.id, color: y.color, kg: num($('exKg').value), reason: $('exWhy').value.trim() }).catch((e) => ({ error: e.message }));
         if (d.status !== 'success') { $('exErr').textContent = d.error; return $('exErr').classList.remove('hidden'); }
-        $('dialog').classList.add('hidden'); toast('Sent to the owner for approval', 'good'); after();
+        $('dialog').classList.add('hidden'); toast('Extra delivery request sent to the owner for approval', 'good'); after();
       } }]);
   }
   async function yarnLedger(weaver) {
